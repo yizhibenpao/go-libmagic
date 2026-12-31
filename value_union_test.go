@@ -88,6 +88,28 @@ func TestSearchRegionPreservesUnionWithoutReference(t *testing.T) {
 	}
 }
 
+func TestStringLiteralUnionWithoutReference(t *testing.T) {
+	for _, rel := range []byte{'=', '!'} {
+		s := &state{buf: &strings.Builder{}}
+		s.copyRaw(typeString, bytes.Repeat([]byte{'X'}, maxString), 0, false)
+		m := &entry{typ: typeString, reln: rel, desc: "[%s]", vallen: 3}
+		copy(m.value[:], "A\x00B")
+		data := []byte("A\x00Btail")
+		if rel == '!' {
+			data[2] = 'C'
+		}
+		if !s.copyValue(m, data, 0, 0) || !s.check(m) || !s.print(m, false) {
+			t.Fatalf("relation %c failed: %v", rel, s.err)
+		}
+		var want [maxString]byte
+		copy(want[:], data)
+		off, ok := s.moffset(m, len(data))
+		if !ok || off != 3 || s.buf.String() != "[A]" || s.value.raw != want {
+			t.Fatalf("relation %c: offset %d output %q raw %x", rel, off, s.buf.String(), s.value.raw)
+		}
+	}
+}
+
 func TestStringOutputMutatesUnionWithoutReference(t *testing.T) {
 	for _, print := range []bool{false, true} {
 		s := &state{buf: &strings.Builder{}}

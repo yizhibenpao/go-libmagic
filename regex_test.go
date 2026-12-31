@@ -132,6 +132,9 @@ func TestRegexMatchingWithoutReference(t *testing.T) {
 		{"B", "AB", false, 0, 0},
 		{"B", "A\x00BZ", false, 0, 0},
 		{"$", "", true, 0, 0},
+		{"$", "\xffA\x80Z", true, 3, 0},
+		{"\xffB", "\xc3\xa9A\xffBZ", true, 3, 2},
+		{"(\xff)\\1", "\x80A\xff\xffZ", true, 2, 2},
 		{"\\w+", "ABZ", true, 0, 2},
 		{"\\bB", "A BZ", true, 2, 1},
 	} {

@@ -43,10 +43,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -201,6 +201,7 @@ type entry struct {
 	offset    int32
 	inOffset  int32
 	lineno    uint32
+	groupSpan uint32 // In-memory distance to the next top-level rule.
 	numMask   uint64
 	strRange  uint32
 	strFlags  uint32
@@ -515,7 +516,32 @@ func decodeDatabaseNamed(data []byte, name string, buffer bool) (magicSet, error
 			}
 		}
 	}
+	indexContinuations(set.rules)
 	return set, nil
+}
+
+// A failed rule skips all remaining continuations, regardless of depth.
+// Store relative distances so named rules can run on a sub-slice too.
+func indexContinuations(rules []entry) {
+	end := len(rules)
+	for i := end - 1; i >= 0; i-- {
+		rules[i].groupSpan = uint32(end - i)
+		if rules[i].contLevel == 0 {
+			end = i
+		}
+	}
+}
+
+func nextGroupIndex(rules []entry, i int) int {
+	if span := rules[i].groupSpan; span != 0 {
+		return min(i+int(span), len(rules))
+	}
+	// Rules constructed directly, without going through either loader.
+	i++
+	for i < len(rules) && rules[i].contLevel != 0 {
+		i++
+	}
+	return i
 }
 
 func entryLayout(version uint32) (width int, flagFirst bool, err error) {
@@ -629,7 +655,9 @@ func (db *Database) identify(path string, data []byte, mime, fromFile bool) (str
 		defer f.Close()
 		reader = f
 		var info os.FileInfo
-		data, info, err, statErr = readMagicFileState(f)
+		buf := prefixBuffers.Get().(*[fileBytesMax]byte)
+		defer prefixBuffers.Put(buf)
+		data, info, err, statErr = readMagicFileState(f, buf[:])
 		if err != nil && len(data) == 0 {
 			return "", fmt.Errorf("cannot read `%s' (%s)", path, systemError(err))
 		}
@@ -884,6 +912,7 @@ func (s *state) match(rules []entry, start, n int, data []byte, base int, mode i
 	if n > len(rules)-start {
 		n = len(rules) - start
 	}
+	rules = rules[start : start+n]
 	cont := 0
 	if s.separator == nil {
 		separator := s.buf.Len() > 0
@@ -893,13 +922,10 @@ func (s *state) match(rules []entry, start, n int, data []byte, base int, mode i
 	var read []byte
 	var readBase int
 nextGroup:
-	for i := 0; i < n; i++ {
-		m := &rules[start+i]
+	for i := 0; i < n; i = nextGroupIndex(rules, i) {
+		m := &rules[i]
 		ruleIndex := start + i
 		if m.typ != typeName && skipByMode(m, s.text, mode) {
-			for i+1 < n && rules[start+i+1].contLevel != 0 {
-				i++
-			}
 			cont = 0
 			continue
 		}
@@ -907,9 +933,6 @@ nextGroup:
 		if !ok {
 			if s.err != nil {
 				return false
-			}
-			for i+1 < n && rules[start+i+1].contLevel != 0 {
-				i++
 			}
 			cont = 0
 			continue
@@ -944,9 +967,6 @@ nextGroup:
 			if s.trace != nil && m.contLevel == 0 && (m.typ == typeBEShort || m.typ == typeBELong || m.typ == typeLELong) && m.desc != "" {
 				s.note(m, ruleIndex, "top-num-fail")
 			}
-			for i+1 < n && rules[start+i+1].contLevel != 0 {
-				i++
-			}
 			cont = 0
 			continue
 		}
@@ -973,9 +993,6 @@ nextGroup:
 		next, okOff := s.moffset(m, len(read))
 		if !okOff {
 			// file 5.41 flushes continuations but keeps text already printed.
-			for i+1 < n && rules[start+i+1].contLevel != 0 {
-				i++
-			}
 			cont = 0
 			continue
 		}
@@ -985,9 +1002,9 @@ nextGroup:
 		s.levels[cont].lastMatch = true
 		cont++
 		s.checkLevel(cont)
-		for i+1 < n && rules[start+i+1].contLevel != 0 {
+		for i+1 < n && rules[i+1].contLevel != 0 {
 			i++
-			m = &rules[start+i]
+			m = &rules[i]
 			s.line = m.lineno
 			if cont < int(m.contLevel) {
 				continue
@@ -999,9 +1016,6 @@ nextGroup:
 			if !ok {
 				if s.err != nil {
 					return false
-				}
-				for i+1 < n && rules[start+i+1].contLevel != 0 {
-					i++
 				}
 				cont = 0
 				continue nextGroup
@@ -1310,10 +1324,7 @@ func (s *state) mget(m *entry, front, data []byte, base, cont, mode int, indir *
 			s.fail(fmt.Sprintf("cannot find entry `%s'", name))
 			return false
 		}
-		end := idx + 1
-		for end < len(set.rules) && set.rules[end].contLevel != 0 {
-			end++
-		}
+		end := nextGroupIndex(set.rules, idx)
 		names++
 		savedLevels := append([]level(nil), s.levels...)
 		savedOffset := s.offset
@@ -1513,11 +1524,10 @@ func (s *state) copyRaw(typ uint8, data []byte, off int, indirect bool) {
 	if !indirect && (typ == typeSearch || typ == typeRegex || typ == typeDER) {
 		return
 	}
-	var raw [maxString]byte
+	raw := &s.value.raw
 	n := 0
 	switch {
 	case !indirect && (typ == typeBEStr16 || typ == typeLEStr16) && off >= 0 && off < len(data):
-		raw = s.value.raw
 		src := off
 		if typ == typeBEStr16 {
 			src++
@@ -1539,7 +1549,14 @@ func (s *state) copyRaw(typ uint8, data []byte, off int, indirect bool) {
 			n = copy(raw[:], data[off:])
 		}
 	}
-	s.value = value{raw: raw, n: n, u64: binary.LittleEndian.Uint64(raw[:8]), f32: math.Float32frombits(binary.LittleEndian.Uint32(raw[:4])), f64: math.Float64frombits(binary.LittleEndian.Uint64(raw[:8]))}
+	// Ordinary short copies are zero-padded. A 16-bit copy above deliberately
+	// keeps the preceding union's tail and sets n to the full width.
+	clear(raw[n:])
+	s.value.n = n
+	s.value.u64 = binary.LittleEndian.Uint64(raw[:8])
+	s.value.f32 = math.Float32frombits(uint32(s.value.u64))
+	s.value.f64 = math.Float64frombits(s.value.u64)
+	s.value.text = ""
 }
 
 // copyOff is mcopy's uint32(offset+base); off is mget's local offset.
@@ -1621,6 +1638,11 @@ func (s *state) copyValue(m *entry, data []byte, copyOff, off int) bool {
 			// Printing and continuation length stop at the first NUL.
 			if m.typ == typeString {
 				s.value.raw[maxString-1] = 0
+				// check compares raw bytes. For these relations both
+				// print and moffset use the rule's literal, not the input.
+				if m.reln == '=' || m.reln == '!' {
+					return true
+				}
 			}
 			s.value.text = string(s.value.raw[:s.value.n])
 		}
@@ -2137,13 +2159,11 @@ func (s *state) regexMatch(m *entry) bool {
 	if end := bytes.IndexByte(region, 0); end >= 0 {
 		region = region[:end]
 	}
-	text, off := bytesAsRunes(region)
-	loc := re.FindStringIndex(text)
+	loc := re.findByteIndex(region)
 	if loc == nil {
 		return s.rel(1, 0, m.reln, m.flag&flagUnsigned != 0)
 	}
-	start := byteIndex(off, loc[0])
-	end := byteIndex(off, loc[1])
+	start, end := loc[0], loc[1]
 	s.search.offset += start
 	s.search.rmLen = end - start
 	if start > 0 && start <= len(s.search.s) {
@@ -2160,7 +2180,7 @@ func compileRule(m *entry) *magicRegex {
 	}
 	// The pattern is stored as raw bytes. Convert it the same way as the
 	// file bytes so both sides use one code point per byte.
-	pat, _ = bytesAsRunes([]byte(pat))
+	pat = string(bytesAsRunes([]byte(pat)))
 	tree, ops, err := parseRegex(pat, fold)
 	if err != nil {
 		return nil
@@ -2168,28 +2188,37 @@ func compileRule(m *entry) *magicRegex {
 	return buildRegex(tree, ops, fold)
 }
 
-// bytesAsRunes copies convertutf8: one source byte becomes one rune.
-// A raw 0xFF is then the character U+00FF, so a regexp can match it.
-func bytesAsRunes(src []byte) (string, []int) {
-	off := make([]int, len(src))
-	var b strings.Builder
-	b.Grow(len(src) * 2)
+// bytesAsRunes maps each file byte to one code point (0xFF to U+00FF).
+// ASCII already has that representation and needs no copy.
+func bytesAsRunes(src []byte) []byte {
 	for i, c := range src {
-		off[i] = b.Len()
-		b.WriteRune(rune(c))
+		if c >= utf8.RuneSelf {
+			out := make([]byte, i, i+2*(len(src)-i))
+			copy(out, src[:i])
+			for _, b := range src[i:] {
+				out = utf8.AppendRune(out, rune(b))
+			}
+			return out
+		}
 	}
-	return b.String(), off
+	return src
 }
 
-func byteIndex(off []int, idx int) int {
-	i := sort.Search(len(off), func(i int) bool { return off[i] >= idx })
-	if i < len(off) && off[i] == idx {
-		return i
+func (r *magicRegex) findByteIndex(src []byte) []int {
+	text := bytesAsRunes(src)
+	var loc []int
+	if r.standard != nil {
+		loc = r.standard.FindIndex(text)
+	} else {
+		loc = r.FindStringIndex(string(text))
 	}
-	if i == len(off) {
-		return len(off)
+	// Only a hit in an expanded region needs translation back to file bytes.
+	if loc != nil && len(text) != len(src) {
+		start := utf8.RuneCount(text[:loc[0]])
+		end := start + utf8.RuneCount(text[loc[0]:loc[1]])
+		loc[0], loc[1] = start, end
 	}
-	return i
+	return loc
 }
 
 func (s *state) moffset(m *entry, nbytes int) (int, bool) {

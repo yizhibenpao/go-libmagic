@@ -47,6 +47,23 @@ func TestSetBoundaryDecodeWithoutReference(t *testing.T) {
 	}
 }
 
+func TestGroupSpanWithoutReference(t *testing.T) {
+	rules := []entry{{}, {contLevel: 1}, {contLevel: 3}, {}, {}, {contLevel: 1}}
+	for _, indexed := range []bool{false, true} {
+		if indexed {
+			indexContinuations(rules)
+		}
+		for i, want := range []int{3, 3, 3, 4, 6, 6} {
+			if got := nextGroupIndex(rules, i); got != want {
+				t.Fatalf("indexed=%v rule %d: next=%d want %d", indexed, i, got, want)
+			}
+		}
+		if nextGroupIndex(rules[:2], 0) != 2 || nextGroupIndex(rules[4:], 0) != 2 {
+			t.Fatalf("indexed=%v: group crossed set boundary", indexed)
+		}
+	}
+}
+
 func TestSoftSetBoundaryContracts(t *testing.T) {
 	cases := softprobe.SetBoundaries()
 	for _, tc := range cases {

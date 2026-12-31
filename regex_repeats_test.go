@@ -51,11 +51,7 @@ func TestRegexRepeatsWithoutReference(t *testing.T) {
 			if re == nil {
 				t.Fatal("cannot compile valid GNU repetition")
 			}
-			data, offsets := bytesAsRunes([]byte(tc.data))
-			got := re.FindStringIndex(data)
-			if got != nil {
-				got = []int{byteIndex(offsets, got[0]), byteIndex(offsets, got[1])}
-			}
+			got := re.findByteIndex([]byte(tc.data))
 			var want []int
 			if tc.start >= 0 {
 				want = []int{tc.start, tc.end}

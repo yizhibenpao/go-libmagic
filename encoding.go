@@ -27,7 +27,10 @@
  */
 package libmagic
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 const encodingBytesMax = 65536
 
@@ -70,13 +73,18 @@ func detectEncoding(data []byte) encodingInfo {
 		}
 		return byteEncoding(encodingASCII, "ASCII text", data)
 	}
-	if len(data) > 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf {
-		if chars, status := decodeTextUTF8(data[3:]); status > 0 {
-			return textEncoding(encodingUTF8BOM, "Unicode text, UTF-8 (with BOM) text", chars)
+	// NUL is a control in UTF-8 and in every single-byte table (including
+	// EBCDIC). Only the BOM-based wide encodings below can still match.
+	hasNUL := bytes.IndexByte(data, 0) >= 0
+	if !hasNUL {
+		if len(data) > 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf {
+			if chars, status := decodeTextUTF8(data[3:]); status > 0 {
+				return textEncoding(encodingUTF8BOM, "Unicode text, UTF-8 (with BOM) text", chars)
+			}
 		}
-	}
-	if chars, status := decodeTextUTF8(data); status > 1 {
-		return textEncoding(encodingUTF8, "Unicode text, UTF-8 text", chars)
+		if chars, status := decodeTextUTF8(data); status > 1 {
+			return textEncoding(encodingUTF8, "Unicode text, UTF-8 text", chars)
+		}
 	}
 	if looksUCS32(data) {
 		order, kind, label := binary.ByteOrder(binary.LittleEndian), encodingUTF32LE, "Unicode text, UTF-32, little-endian text"
@@ -100,6 +108,9 @@ func detectEncoding(data []byte) encodingInfo {
 			chars = append(chars, uint32(order.Uint16(data[i:])))
 		}
 		return textEncoding(kind, label, chars)
+	}
+	if hasNUL {
+		return encodingInfo{kind: encodingBinary}
 	}
 	if looksLatin1(data) {
 		return byteEncoding(encodingLatin1, "ISO-8859 text", data)
