@@ -789,6 +789,7 @@ func sourceMagicSet(source sourceMagicFile) (magicSet, error) {
 			set.names[name] = start
 		}
 	}
+	indexContinuations(set.rules)
 	return set, nil
 }
 

@@ -30,12 +30,15 @@ package libmagic
 import (
 	"io"
 	"os"
+	"sync"
 )
 
+// Only the file path borrows a prefix, for the duration of one identification.
+var prefixBuffers = sync.Pool{New: func() any { return new([fileBytesMax]byte) }}
+
 // readMagicPrefix is the ordinary-file prefix read, separate from fd-based
-// ELF/CDF/tail reads. The caller supplies FILE5_41's bytes_max budget.
-func readMagicPrefix(reader io.Reader, limit int) ([]byte, error) {
-	buf := make([]byte, limit)
+// ELF/CDF/tail reads. The buffer length is FILE5_41's bytes_max budget.
+func readMagicPrefix(reader io.Reader, buf []byte) ([]byte, error) {
 	n, err := readMagicPrefixOnce(reader, buf)
 	if err != nil {
 		n = 0
@@ -43,7 +46,8 @@ func readMagicPrefix(reader io.Reader, limit int) ([]byte, error) {
 	if err == io.EOF {
 		err = nil
 	}
-	return buf[:n], err
+	// A short read must not expose the previous file's suffix, even by reslicing.
+	return buf[:n:n], err
 }
 
 // readMagicFile uses the opened descriptor's status, not the earlier path
@@ -52,16 +56,16 @@ func readMagicFile(file interface {
 	io.Reader
 	Stat() (os.FileInfo, error)
 }) ([]byte, os.FileInfo, error) {
-	data, info, readErr, _ := readMagicFileState(file)
+	data, info, readErr, _ := readMagicFileState(file, make([]byte, fileBytesMax))
 	return data, info, readErr
 }
 
 func readMagicFileState(file interface {
 	io.Reader
 	Stat() (os.FileInfo, error)
-}) ([]byte, os.FileInfo, error, error) {
+}, buf []byte) ([]byte, os.FileInfo, error, error) {
 	info, statErr := file.Stat()
-	data, err := readMagicPrefix(file, fileBytesMax)
+	data, err := readMagicPrefix(file, buf)
 	if err != nil && len(data) == 0 {
 		return data, info, err, statErr
 	}

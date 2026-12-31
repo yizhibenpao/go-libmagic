@@ -110,6 +110,7 @@ func TestReadPrefixSourceContractWithoutReference(t *testing.T) {
 		{"short-before-error-5", 64, 4, 0, 5, 4, false, "e12e115acf4552b2568b55e93cbd39394c4ef81c82447fafc997882a02d23677", [2]softprobe.OffsetResult{{Value: "ASCII text, with no line terminators", Error: "", Failed: false}, {Value: "text/plain", Error: "", Failed: false}}},
 		{"short-before-error-11", 64, 4, 0, 11, 4, false, "e12e115acf4552b2568b55e93cbd39394c4ef81c82447fafc997882a02d23677", [2]softprobe.OffsetResult{{Value: "ASCII text, with no line terminators", Error: "", Failed: false}, {Value: "text/plain", Error: "", Failed: false}}},
 	}
+	buf := bytes.Repeat([]byte{0xff}, fileBytesMax)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			data := make([]byte, c.size)
@@ -117,7 +118,10 @@ func TestReadPrefixSourceContractWithoutReference(t *testing.T) {
 			readErr := errors.New("scripted read failure")
 			r := &prefixScript{data: data, first: c.first,
 				firstError: c.firstError != 0, afterError: c.afterError != 0, err: readErr}
-			got, err := readMagicPrefix(r, fileBytesMax)
+			got, err := readMagicPrefix(r, buf)
+			if cap(got) != len(got) {
+				t.Fatalf("prefix exposes stale suffix: len=%d cap=%d", len(got), cap(got))
+			}
 			if len(r.requests) != 1 || r.requests[0] != fileBytesMax {
 				t.Errorf("read requests %v, native [%d]", r.requests, fileBytesMax)
 			}
@@ -250,7 +254,7 @@ func TestCDFShortPrefixFrozenContractsWithoutReference(t *testing.T) {
 	for _, c := range softprobe.CDFReadPrefixes() {
 		t.Run(fmt.Sprintf("prefix-%d", c.Prefix), func(t *testing.T) {
 			script := &prefixScript{data: data, first: c.Prefix}
-			prefix, err := readMagicPrefix(script, fileBytesMax)
+			prefix, err := readMagicPrefix(script, make([]byte, fileBytesMax))
 			if err != nil || len(prefix) != c.Prefix || len(script.requests) != 1 || script.requests[0] != fileBytesMax {
 				t.Fatalf("prefix len=%d err=%v requests=%v", len(prefix), err, script.requests)
 			}
